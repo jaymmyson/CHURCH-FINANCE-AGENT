@@ -442,4 +442,4 @@ def main() -> None:
         st.stop()
 
     sb = get_supabase()
-    user = st.session_state["auth
+    user = st.session_state["auth_session"].user
