@@ -1,0 +1,22 @@
+[
+  {"id": "R01", "planted_error": null, "text": "Sunday 04 Jan 2026: Tithes 110000, Offerings 42000, Bus fuel 20000, Generator diesel 28000.", "expected_income": 152000, "expected_expense": 48000},
+  {"id": "R02", "planted_error": null, "text": "Sunday 11 Jan 2026: Tithes 95000, Offerings 38500, Thanksgiving 12000, Communion equipment 15000.", "expected_income": 145500, "expected_expense": 15000},
+  {"id": "R03", "planted_error": null, "text": "Sunday 18 Jan 2026: Offerings 51000, Donations 25000, Salaries 105000, Outreach welfare 18000.", "expected_income": 76000, "expected_expense": 123000},
+  {"id": "R04", "planted_error": null, "text": "Sunday 25 Jan 2026: Tithes 130000, Offerings 40000, Rent 150000, Bus fuel 22000.", "expected_income": 170000, "expected_expense": 172000},
+  {"id": "R05", "planted_error": null, "text": "Sunday 01 Feb 2026: Tithes 102000, Offerings 39000, Generator diesel 30000, Welfare 14000.", "expected_income": 141000, "expected_expense": 44000},
+  {"id": "R06", "planted_error": null, "text": "Sunday 08 Feb 2026: Special Offering 60000, Offerings 35000, Salaries 105000, Bus fuel 20000.", "expected_income": 95000, "expected_expense": 125000},
+  {"id": "R07", "planted_error": null, "text": "Sunday 15 Feb 2026: Tithes 88000, Offerings 31500, Thanksgiving 10000, Equipment repair 24000.", "expected_income": 129500, "expected_expense": 24000},
+  {"id": "R08", "planted_error": null, "text": "Sunday 22 Feb 2026: Tithes 115000, Offerings 44000, Generator diesel 26000, Outreach 19000.", "expected_income": 159000, "expected_expense": 45000},
+  {"id": "R09", "planted_error": null, "text": "Sunday 01 Mar 2026: Offerings 47000, Donations 30000, Bus fuel 25000, Communion materials 12000.", "expected_income": 77000, "expected_expense": 37000},
+  {"id": "R10", "planted_error": null, "text": "Sunday 08 Mar 2026: Tithes 125000, Offerings 41000, Salaries 105000, Generator diesel 25000.", "expected_income": 166000, "expected_expense": 130000},
+  {"id": "R11", "planted_error": "duplicate", "text": "Sunday 15 Mar 2026: Tithes 100000, Bus fuel 25000, Bus fuel 25000.", "expected_income": 100000, "expected_expense": 50000},
+  {"id": "R12", "planted_error": "duplicate", "text": "Sunday 22 Mar 2026: Offerings 40000, Generator diesel 30000, Generator diesel 30000.", "expected_income": 40000, "expected_expense": 60000},
+  {"id": "R13", "planted_error": "high_amount", "text": "Sunday 29 Mar 2026: Tithes 90000, Offerings 32000, Generator repair 480000.", "expected_income": 122000, "expected_expense": 480000},
+  {"id": "R14", "planted_error": "high_amount", "text": "Sunday 05 Apr 2026: Offerings 50000, Sound equipment purchase 750000.", "expected_income": 50000, "expected_expense": 750000},
+  {"id": "R15", "planted_error": "missing_date", "text": "Weekly note: Tithes 85000, Offerings 27000, Bus fuel 18000.", "expected_income": 112000, "expected_expense": 18000},
+  {"id": "R16", "planted_error": "missing_date", "text": "Midweek summary: Donations 45000, Welfare 22000.", "expected_income": 45000, "expected_expense": 22000},
+  {"id": "R17", "planted_error": "missing_or_invalid_amount", "text": "Sunday 19 Apr 2026: Tithes 92000, Offerings N/A, Bus fuel 20000.", "expected_income": 92000, "expected_expense": 20000},
+  {"id": "R18", "planted_error": "missing_or_invalid_amount", "text": "Sunday 26 Apr 2026: Offerings 38000, Generator diesel blank, Salaries 105000.", "expected_income": 38000, "expected_expense": 105000},
+  {"id": "R19", "planted_error": "high_amount", "text": "Sunday 03 May 2026: Tithes 110000, Bus overhaul 320000, Offerings 34000.", "expected_income": 144000, "expected_expense": 320000},
+  {"id": "R20", "planted_error": "duplicate", "text": "Sunday 10 May 2026: Thanksgiving 20000, Welfare 15000, Welfare 15000.", "expected_income": 20000, "expected_expense": 30000}
+]
