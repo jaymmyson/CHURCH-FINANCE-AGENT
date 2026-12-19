@@ -28,10 +28,22 @@ HIGH_EXPENSE_THRESHOLD = 200_000.0  # NGN rule-based flag for testing
 
 
 def get_supabase():
-    return create_client(
+    client = create_client(
         st.secrets["SUPABASE_URL"],
         st.secrets["SUPABASE_ANON_KEY"],
     )
+    session = st.session_state.get("auth_session")
+    if session is not None:
+        access_token = getattr(session, "access_token", None)
+        refresh_token = getattr(session, "refresh_token", None)
+        if access_token and refresh_token:
+            try:
+                client.auth.set_session(access_token, refresh_token)
+            except Exception:
+                client.postgrest.auth(access_token)
+        elif access_token:
+            client.postgrest.auth(access_token)
+    return client
 
 
 def detect_ai_provider() -> str | None:
