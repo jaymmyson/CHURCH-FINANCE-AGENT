@@ -1,13 +1,19 @@
 import json
+import time
 from datetime import date
 import pandas as pd
 import streamlit as st
-from openai import OpenAI
 from supabase import create_client
 
 st.set_page_config(page_title="Church Finance Agent", layout="wide")
 
-INCOME_CATEGORIES = ["Tithes", "Offerings", "Thanksgiving", "Special Offering", "Donations"]
+INCOME_CATEGORIES = [
+    "Tithes",
+    "Offerings",
+    "Thanksgiving",
+    "Special Offering",
+    "Donations",
+]
 EXPENSE_CATEGORIES = [
     "Rent",
     "Salaries & Allowances",
@@ -18,21 +24,126 @@ EXPENSE_CATEGORIES = [
     "Other",
 ]
 ALL_CATEGORIES = INCOME_CATEGORIES + EXPENSE_CATEGORIES
-HIGH_EXPENSE_THRESHOLD = 200_000.0  # NGN rule-based flag for demo testing
+HIGH_EXPENSE_THRESHOLD = 200_000.0  # NGN rule-based flag for testing
 
 
 def get_supabase():
-    url = st.secrets["SUPABASE_URL"]
-    key = st.secrets["SUPABASE_ANON_KEY"]
-    return create_client(url, key)
+    return create_client(
+        st.secrets["SUPABASE_URL"],
+        st.secrets["SUPABASE_ANON_KEY"],
+    )
 
 
-def extract_transactions_with_ai(report_text: str) -> list[dict]:
-    """AI reads text and extracts fields only. No arithmetic is performed here."""
-    client = OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
+def detect_ai_provider() -> str | None:
+    if "GEMINI_API_KEY" in st.secrets and st.secrets["GEMINI_API_KEY"]:
+        return "gemini"
+    if "GROQ_API_KEY" in st.secrets and st.secrets["GROQ_API_KEY"]:
+        return "groq"
+    if "OPENAI_API_KEY" in st.secrets and st.secrets["OPENAI_API_KEY"]:
+        return "openai"
+    return None
 
-    schema = {
+
+def _parse_transactions_json(raw_text: str) -> list[dict]:
+    cleaned = (raw_text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:].strip()
+    data = json.loads(cleaned)
+    items = data.get("transactions", []) if isinstance(data, dict) else []
+    return items if isinstance(items, list) else []
+
+
+def _call_with_retry(fn, max_retries: int = 3):
+    for attempt in range(max_retries):
+        try:
+            return fn()
+        except Exception as exc:
+            msg = str(exc)
+            is_transient = any(code in msg for code in ("429", "503", "UNAVAILABLE", "rate_limit"))
+            if is_transient and attempt < max_retries - 1:
+                time.sleep(2 ** (attempt + 1))
+                continue
+            raise
+
+
+def extract_transactions_with_ai(report_text: str, provider: str) -> list[dict]:
+    """AI reads text and extracts transaction fields only. No arithmetic is done here."""
+    clipped = report_text[:4000]
+    instructions = (
+        "Extract church financial transactions from the weekly report text. "
+        "Do NOT calculate totals, balances, or percentages. "
+        "Use null if tx_date, entry_type, or amount is missing or unclear. "
+        f"Allowed categories: {ALL_CATEGORIES}."
+    )
+
+    if provider == "gemini":
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+        response_schema = {
+            "type": "OBJECT",
+            "properties": {
+                "transactions": {
+                    "type": "ARRAY",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "tx_date": {"type": "STRING", "nullable": True},
+                            "entry_type": {
+                                "type": "STRING",
+                                "enum": ["income", "expense"],
+                                "nullable": True,
+                            },
+                            "category": {"type": "STRING", "enum": ALL_CATEGORIES},
+                            "description": {"type": "STRING"},
+                            "amount": {"type": "NUMBER", "nullable": True},
+                        },
+                        "required": [
+                            "tx_date",
+                            "entry_type",
+                            "category",
+                            "description",
+                            "amount",
+                        ],
+                    },
+                }
+            },
+            "required": ["transactions"],
+        }
+
+        def _run():
+            return client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=f"{instructions}\n\nReport:\n{clipped}",
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=response_schema,
+                    temperature=0,
+                    max_output_tokens=1200,
+                ),
+            )
+
+        resp = _call_with_retry(_run)
+        return _parse_transactions_json(resp.text or "{}")
+
+    from openai import OpenAI
+
+    if provider == "groq":
+        client = OpenAI(
+            api_key=st.secrets["GROQ_API_KEY"],
+            base_url="[https://api.groq.com/openai/v1](https://api.groq.com/openai/v1)",
+        )
+        model_name = "openai/gpt-oss-20b"
+    else:
+        client = OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
+        model_name = "gpt-4o-mini"
+
+    json_schema = {
         "type": "object",
+        "additionalProperties": False,
         "properties": {
             "transactions": {
                 "type": "array",
@@ -40,58 +151,71 @@ def extract_transactions_with_ai(report_text: str) -> list[dict]:
                     "type": "object",
                     "additionalProperties": False,
                     "properties": {
-                        "tx_date": {"type": ["string", "null"], "description": "YYYY-MM-DD or null"},
-                        "entry_type": {"type": ["string", "null"], "enum": ["income", "expense", None]},
+                        "tx_date": {"type": ["string", "null"]},
+                        "entry_type": {
+                            "type": ["string", "null"],
+                            "enum": ["income", "expense", None],
+                        },
                         "category": {"type": "string", "enum": ALL_CATEGORIES},
                         "description": {"type": "string"},
                         "amount": {"type": ["number", "null"]},
                     },
-                    "required": ["tx_date", "entry_type", "category", "description", "amount"],
+                    "required": [
+                        "tx_date",
+                        "entry_type",
+                        "category",
+                        "description",
+                        "amount",
+                    ],
                 },
             }
         },
         "required": ["transactions"],
-        "additionalProperties": False,
     }
 
-    response = client.responses.create(
-        model="gpt-4o-mini",
-        max_output_tokens=1200,
-        instructions=(
-            "Extract church financial transactions from the weekly report text. "
-            "Do not calculate totals or percentages. If date, type, or amount is missing or unclear, use null."
-        ),
-        input=report_text[:4000],
-        text={
-            "format": {
+    def _run():
+        return client.chat.completions.create(
+            model=model_name,
+            temperature=0,
+            max_tokens=1200,
+            messages=[
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": clipped},
+            ],
+            response_format={
                 "type": "json_schema",
-                "name": "extracted_transactions",
-                "schema": schema,
-                "strict": True,
-            }
-        },
-    )
-    payload = json.loads(response.output_text)
-    return payload.get("transactions", [])
+                "json_schema": {
+                    "name": "extracted_transactions",
+                    "schema": json_schema,
+                    "strict": True,
+                },
+            },
+        )
+
+    resp = _call_with_retry(_run)
+    content = resp.choices[0].message.content if resp.choices else "{}"
+    return _parse_transactions_json(content or "{}")
 
 
 def validate_and_flag_in_python(raw_items: list[dict]) -> pd.DataFrame:
-    """Deterministic validation, category normalization, totals, and rule-based flags."""
+    """Deterministic validation, category check, and rule-based anomaly flags."""
     rows = []
     seen = set()
 
     for item in raw_items:
         flags = []
-        tx_date = item.get("tx_date")
+        tx_date_raw = item.get("tx_date")
         entry_type = item.get("entry_type")
-        category = item.get("category") if item.get("category") in ALL_CATEGORIES else "Other"
+        category = (
+            item.get("category") if item.get("category") in ALL_CATEGORIES else "Other"
+        )
         desc = (item.get("description") or "").strip()
         amt_raw = item.get("amount")
 
         try:
-            amount = float(amt_raw) if amt_raw is not None else None
-        except (TypeError, ValueError):
-            amount = None
+            tx_date = date.fromisoformat(str(tx_date_raw)).isoformat() if tx_date_raw else None
+        except ValueError:
+            tx_date = None
 
         if not tx_date:
             flags.append("missing_date")
@@ -100,6 +224,11 @@ def validate_and_flag_in_python(raw_items: list[dict]) -> pd.DataFrame:
         if entry_type not in ("income", "expense"):
             flags.append("missing_type")
             entry_type = "expense" if category in EXPENSE_CATEGORIES else "income"
+
+        try:
+            amount = float(amt_raw) if amt_raw is not None else None
+        except (TypeError, ValueError):
+            amount = None
 
         if amount is None or amount <= 0:
             flags.append("missing_or_invalid_amount")
@@ -130,21 +259,41 @@ def validate_and_flag_in_python(raw_items: list[dict]) -> pd.DataFrame:
 
 
 def compute_summary(df: pd.DataFrame) -> tuple[float, float, float]:
+    """All arithmetic runs deterministically in Python."""
     if df.empty:
         return 0.0, 0.0, 0.0
-    approved_df = df[df["approve"] == True]
-    inc = float(approved_df[approved_df["entry_type"] == "income"]["amount"].sum())
-    exp = float(approved_df[approved_df["entry_type"] == "expense"]["amount"].sum())
-    return round(inc, 2), round(exp, 2), round(inc - exp, 2)
+    approved = df[df["approve"] == True]
+    income_total = float(approved[approved["entry_type"] == "income"]["amount"].sum())
+    expense_total = float(approved[approved["entry_type"] == "expense"]["amount"].sum())
+    return (
+        round(income_total, 2),
+        round(expense_total, 2),
+        round(income_total - expense_total, 2),
+    )
 
 
-# --- Auth Gate ---
-sb = get_supabase()
+# --- Supabase & Auth Gate ---
+try:
+    sb = get_supabase()
+except KeyError as exc:
+    st.error(f"Missing required secret in .streamlit/secrets.toml or Cloud Secrets: {exc}")
+    st.stop()
+
 if "auth_session" not in st.session_state:
     st.session_state.auth_session = None
 
 st.title("Church Finance Agent")
-st.caption("Paste a weekly report → AI extracts items → Python checks & flags → Officer approves → Save to Supabase.")
+st.caption(
+    "Paste a weekly report -> AI extracts fields -> Python checks & flags -> "
+    "Officer approves -> Save to Supabase."
+)
+
+provider = detect_ai_provider()
+if provider is None:
+    st.warning(
+        "No AI key found in secrets. Add GEMINI_API_KEY, GROQ_API_KEY, or OPENAI_API_KEY."
+    )
+    st.stop()
 
 if st.session_state.auth_session is None:
     st.subheader("Finance Officer Sign In")
@@ -164,23 +313,32 @@ if st.session_state.auth_session is None:
 user = st.session_state.auth_session.user
 with st.sidebar:
     st.write(f"Signed in: **{user.email}**")
+    st.write(f"AI extractor: **{provider}**")
     if st.button("Sign Out"):
         sb.auth.sign_out()
         st.session_state.auth_session = None
+        st.session_state.pop("review_df", None)
         st.rerun()
 
 # --- Main Workflow ---
 sample_report = (
-    "Sunday 14 Dec 2026: Offering ₦45,500, Tithes ₦120,000, Thanksgiving ₦15,000. "
-    "Expenses: Diesel for gen ₦30,000, Church bus fuel ₦25,000, Communion bread ₦10,000, "
-    "Salaries ₦105,000. Diesel for gen ₦30,000."
+    "Sunday 14 Dec 2026: Offering 45500, Tithes 120000, Thanksgiving 15000. "
+    "Expenses: Diesel for gen 30000, Church bus fuel 25000, Communion bread 10000, "
+    "Salaries 105000, Diesel for gen 30000."
 )
-raw_text = st.text_area("Paste weekly report (synthetic/demo data only)", value=sample_report, height=130)
+raw_text = st.text_area(
+    "Paste weekly report (synthetic/demo data only)",
+    value=sample_report,
+    height=130,
+)
 
 if st.button("Extract & Check Transactions"):
-    with st.spinner("Extracting items with AI..."):
-        extracted = extract_transactions_with_ai(raw_text)
-    st.session_state["review_df"] = validate_and_flag_in_python(extracted)
+    try:
+        with st.spinner(f"Extracting fields with {provider}..."):
+            extracted = extract_transactions_with_ai(raw_text, provider)
+        st.session_state["review_df"] = validate_and_flag_in_python(extracted)
+    except Exception as exc:
+        st.error(f"Extraction failed: {exc}")
 
 review_df = st.session_state.get("review_df")
 if review_df is not None and not review_df.empty:
@@ -191,7 +349,7 @@ if review_df is not None and not review_df.empty:
             "approve": st.column_config.CheckboxColumn("Approve"),
             "entry_type": st.column_config.SelectColumn("Type", options=["income", "expense"]),
             "category": st.column_config.SelectColumn("Category", options=ALL_CATEGORIES),
-            "amount": st.column_config.NumberColumn("Amount (₦)", min_value=0.0, step=100.0),
+            "amount": st.column_config.NumberColumn("Amount", min_value=0.0, step=100.0),
         },
         use_container_width=True,
         hide_index=True,
@@ -199,43 +357,48 @@ if review_df is not None and not review_df.empty:
 
     total_inc, total_exp, net_bal = compute_summary(edited_df)
     c1, c2, c3 = st.columns(3)
-    c1.metric("Approved Income (₦)", f"{total_inc:,.2f}")
-    c2.metric("Approved Expense (₦)", f"{total_exp:,.2f}")
-    c3.metric("Net Balance (₦)", f"{net_bal:,.2f}")
+    c1.metric("Approved Income", f"{total_inc:,.2f}")
+    c2.metric("Approved Expense", f"{total_exp:,.2f}")
+    c3.metric("Net Balance", f"{net_bal:,.2f}")
 
     if st.button("Save Approved Report to Supabase"):
-        report_res = (
-            sb.table("weekly_reports")
-            .insert(
-                {
-                    "submitted_by": user.id,
-                    "raw_text": raw_text,
-                    "total_income": total_inc,
-                    "total_expense": total_exp,
-                    "net_balance": net_bal,
-                }
+        try:
+            report_res = (
+                sb.table("weekly_reports")
+                .insert(
+                    {
+                        "submitted_by": user.id,
+                        "raw_text": raw_text,
+                        "total_income": total_inc,
+                        "total_expense": total_exp,
+                        "net_balance": net_bal,
+                    }
+                )
+                .execute()
             )
-            .execute()
-        )
-        report_id = report_res.data[0]["id"]
+            report_id = report_res.data[0]["id"]
 
-        tx_rows = []
-        for _, r in edited_df.iterrows():
-            reasons = [x.strip() for x in str(r["flag_reasons"]).split(",") if x.strip()]
-            tx_rows.append(
-                {
-                    "report_id": report_id,
-                    "tx_date": str(r["tx_date"]),
-                    "entry_type": r["entry_type"],
-                    "category": r["category"],
-                    "description": r["description"],
-                    "amount": float(r["amount"]),
-                    "flagged": bool(r["flagged"]),
-                    "flag_reasons": reasons,
-                    "status": "approved" if bool(r["approve"]) else "rejected",
-                    "reviewed_by": user.id,
-                }
-            )
+            tx_rows = []
+            for _, r in edited_df.iterrows():
+                reasons = [
+                    x.strip() for x in str(r["flag_reasons"]).split(",") if x.strip()
+                ]
+                tx_rows.append(
+                    {
+                        "report_id": report_id,
+                        "tx_date": str(r["tx_date"]),
+                        "entry_type": r["entry_type"],
+                        "category": r["category"],
+                        "description": r["description"],
+                        "amount": float(r["amount"]),
+                        "flagged": bool(r["flagged"]),
+                        "flag_reasons": reasons,
+                        "status": "approved" if bool(r["approve"]) else "rejected",
+                        "reviewed_by": user.id,
+                    }
+                )
 
-        sb.table("transactions").insert(tx_rows).execute()
-        st.success("Saved weekly report and reviewed transactions to Supabase.")
+            sb.table("transactions").insert(tx_rows).execute()
+            st.success("Saved weekly report and reviewed transactions to Supabase.")
+        except Exception as exc:
+            st.error(f"Save failed: {exc}")
