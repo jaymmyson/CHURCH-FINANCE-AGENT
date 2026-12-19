@@ -345,10 +345,10 @@ if review_df is not None and not review_df.empty:
     st.subheader("Review & Approval Queue")
     edited_df = st.data_editor(
         review_df,
-        column_config={
+       column_config={
             "approve": st.column_config.CheckboxColumn("Approve"),
-            "entry_type": st.column_config.SelectColumn("Type", options=["income", "expense"]),
-            "category": st.column_config.SelectColumn("Category", options=ALL_CATEGORIES),
+            "entry_type": st.column_config.SelectboxColumn("Type", options=["income", "expense"]),
+            "category": st.column_config.SelectboxColumn("Category", options=ALL_CATEGORIES),
             "amount": st.column_config.NumberColumn("Amount", min_value=0.0, step=100.0),
         },
         use_container_width=True,
