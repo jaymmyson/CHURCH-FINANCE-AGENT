@@ -1,11 +1,19 @@
 import json
+import os
+import re
 import time
 from datetime import date
+from typing import Any, Dict, List, Optional, Tuple
+
 import pandas as pd
 import streamlit as st
-from supabase import create_client
+from supabase import Client, create_client
 
-st.set_page_config(page_title="Church Finance Agent", layout="wide")
+st.set_page_config(
+    page_title="Church Finance Agent",
+    page_icon="⛪",
+    layout="wide",
+)
 
 INCOME_CATEGORIES = [
     "Tithes",
@@ -13,25 +21,57 @@ INCOME_CATEGORIES = [
     "Thanksgiving",
     "Special Offering",
     "Donations",
+    "Other Income",
 ]
+
 EXPENSE_CATEGORIES = [
-    "Rent",
-    "Salaries & Allowances",
     "Utilities & Generator",
     "Transport & Bus Fuel",
+    "Salaries & Allowances",
+    "Rent",
     "Outreach & Welfare",
     "Equipment & Maintenance",
-    "Other",
+    "Other Expense",
 ]
+
 ALL_CATEGORIES = INCOME_CATEGORIES + EXPENSE_CATEGORIES
-HIGH_EXPENSE_THRESHOLD = 200_000.0  # NGN rule-based flag for testing
+HIGH_EXPENSE_THRESHOLD = 200_000.0
+
+SAMPLE_CSV_TEMPLATE = """tx_date,entry_type,category,description,amount
+2026-11-01,income,Tithes,Sunday tithes batch,145000
+2026-11-01,income,Offerings,Main service offering,52000
+2026-11-01,expense,Utilities & Generator,Diesel for backup generator,32000
+2026-11-01,expense,Transport & Bus Fuel,Church bus fuel,24000
+"""
 
 
-def get_supabase():
-    client = create_client(
-        st.secrets["SUPABASE_URL"],
-        st.secrets["SUPABASE_ANON_KEY"],
-    )
+def _get_secret(key: str, default: Optional[str] = None) -> Optional[str]:
+    try:
+        if key in st.secrets and st.secrets[key]:
+            return str(st.secrets[key]).strip()
+    except Exception:
+        pass
+    val = os.getenv(key)
+    return val.strip() if val else default
+
+
+def detect_ai_provider() -> Optional[str]:
+    if _get_secret("GEMINI_API_KEY"):
+        return "gemini"
+    if _get_secret("GROQ_API_KEY"):
+        return "groq"
+    if _get_secret("OPENAI_API_KEY"):
+        return "openai"
+    return None
+
+
+def get_supabase() -> Client:
+    url = _get_secret("SUPABASE_URL")
+    key = _get_secret("SUPABASE_ANON_KEY")
+    if not url or not key:
+        raise RuntimeError("Missing SUPABASE_URL or SUPABASE_ANON_KEY in Streamlit Secrets.")
+
+    client = create_client(url, key)
     session = st.session_state.get("auth_session")
     if session is not None:
         access_token = getattr(session, "access_token", None)
@@ -46,371 +86,360 @@ def get_supabase():
     return client
 
 
-def detect_ai_provider() -> str | None:
-    if "GEMINI_API_KEY" in st.secrets and st.secrets["GEMINI_API_KEY"]:
-        return "gemini"
-    if "GROQ_API_KEY" in st.secrets and st.secrets["GROQ_API_KEY"]:
-        return "groq"
-    if "OPENAI_API_KEY" in st.secrets and st.secrets["OPENAI_API_KEY"]:
-        return "openai"
-    return None
+def _extract_json_array(raw_text: str) -> List[Dict[str, Any]]:
+    cleaned = raw_text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        match = re.search(r"\[[\s\S]*\]", cleaned)
+        if not match:
+            raise ValueError("Model response did not contain a valid JSON array.")
+        parsed = json.loads(match.group(0))
+
+    if isinstance(parsed, dict) and isinstance(parsed.get("transactions"), list):
+        return parsed["transactions"]
+    if not isinstance(parsed, list):
+        raise ValueError("Expected a JSON array of transaction objects.")
+    return parsed
 
 
-def _parse_transactions_json(raw_text: str) -> list[dict]:
-    cleaned = (raw_text or "").strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.strip("`")
-        if cleaned.lower().startswith("json"):
-            cleaned = cleaned[4:].strip()
-    data = json.loads(cleaned)
-    items = data.get("transactions", []) if isinstance(data, dict) else []
-    return items if isinstance(items, list) else []
-
-
-def _call_with_retry(fn, max_retries: int = 3):
-    for attempt in range(max_retries):
-        try:
-            return fn()
-        except Exception as exc:
-            msg = str(exc)
-            is_transient = any(code in msg for code in ("429", "503", "UNAVAILABLE", "rate_limit"))
-            if is_transient and attempt < max_retries - 1:
-                time.sleep(2 ** (attempt + 1))
-                continue
-            raise
-
-
-def extract_transactions_with_ai(report_text: str, provider: str) -> list[dict]:
-    """AI reads text and extracts transaction fields only. No arithmetic is done here."""
-    clipped = report_text[:4000]
-    instructions = (
-        "Extract church financial transactions from the weekly report text. "
-        "Do NOT calculate totals, balances, or percentages. "
-        "Use null if tx_date, entry_type, or amount is missing or unclear. "
-        f"Allowed categories: {ALL_CATEGORIES}."
+def extract_transactions_with_ai(report_text: str, provider: str) -> List[Dict[str, Any]]:
+    system_prompt = (
+        "You are a financial document parser for a church finance office. "
+        "Extract each income or expense line item from the report text into a JSON array. "
+        "Do NOT calculate totals or balances. "
+        "Each object must have keys: tx_date (YYYY-MM-DD or null), "
+        "entry_type ('income' or 'expense'), category (one of "
+        + ", ".join(ALL_CATEGORIES)
+        + "), description (short string), amount (number or null). "
+        "Return ONLY valid JSON."
     )
 
-    if provider == "gemini":
-        from google import genai
-        from google.genai import types
+    last_err: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            if provider == "gemini":
+                from google import genai
 
-        client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
-        response_schema = {
-            "type": "OBJECT",
-            "properties": {
-                "transactions": {
-                    "type": "ARRAY",
-                    "items": {
-                        "type": "OBJECT",
-                        "properties": {
-                            "tx_date": {"type": "STRING", "nullable": True},
-                            "entry_type": {
-                                "type": "STRING",
-                                "enum": ["income", "expense"],
-                                "nullable": True,
-                            },
-                            "category": {"type": "STRING", "enum": ALL_CATEGORIES},
-                            "description": {"type": "STRING"},
-                            "amount": {"type": "NUMBER", "nullable": True},
-                        },
-                        "required": [
-                            "tx_date",
-                            "entry_type",
-                            "category",
-                            "description",
-                            "amount",
-                        ],
-                    },
-                }
-            },
-            "required": ["transactions"],
-        }
+                client = genai.Client(api_key=_get_secret("GEMINI_API_KEY"))
+                resp = client.models.generate_content(
+                    model="gemini-2.5-flash-lite",
+                    contents=f"{system_prompt}\n\nReport:\n{report_text}",
+                )
+                content = resp.text or "[]"
+            elif provider == "groq":
+                from openai import OpenAI
 
-        def _run():
-            return client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=f"{instructions}\n\nReport:\n{clipped}",
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=response_schema,
+                client = OpenAI(
+                    api_key=_get_secret("GROQ_API_KEY"),
+                    base_url="https://api.groq.com/openai/v1",
+                )
+                resp = client.chat.completions.create(
+                    model="llama-3.3-70b-versatile",
                     temperature=0,
-                    max_output_tokens=1200,
-                ),
-            )
-
-        resp = _call_with_retry(_run)
-        return _parse_transactions_json(resp.text or "{}")
-
-    from openai import OpenAI
-
-    if provider == "groq":
-        client = OpenAI(
-            api_key=st.secrets["GROQ_API_KEY"],
-            base_url="[https://api.groq.com/openai/v1](https://api.groq.com/openai/v1)",
-        )
-        model_name = "openai/gpt-oss-20b"
-    else:
-        client = OpenAI(api_key=st.secrets["OPENAI_API_KEY"])
-        model_name = "gpt-4o-mini"
-
-    json_schema = {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {
-            "transactions": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        "tx_date": {"type": ["string", "null"]},
-                        "entry_type": {
-                            "type": ["string", "null"],
-                            "enum": ["income", "expense", None],
-                        },
-                        "category": {"type": "string", "enum": ALL_CATEGORIES},
-                        "description": {"type": "string"},
-                        "amount": {"type": ["number", "null"]},
-                    },
-                    "required": [
-                        "tx_date",
-                        "entry_type",
-                        "category",
-                        "description",
-                        "amount",
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": report_text},
                     ],
-                },
-            }
-        },
-        "required": ["transactions"],
-    }
+                )
+                content = resp.choices[0].message.content or "[]"
+            elif provider == "openai":
+                from openai import OpenAI
 
-    def _run():
-        return client.chat.completions.create(
-            model=model_name,
-            temperature=0,
-            max_tokens=1200,
-            messages=[
-                {"role": "system", "content": instructions},
-                {"role": "user", "content": clipped},
-            ],
-            response_format={
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "extracted_transactions",
-                    "schema": json_schema,
-                    "strict": True,
-                },
-            },
-        )
+                client = OpenAI(api_key=_get_secret("OPENAI_API_KEY"))
+                resp = client.chat.completions.create(
+                    model="gpt-4o-mini",
+                    temperature=0,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": report_text},
+                    ],
+                )
+                content = resp.choices[0].message.content or "[]"
+            else:
+                raise RuntimeError(f"Unsupported AI provider: {provider}")
 
-    resp = _call_with_retry(_run)
-    content = resp.choices[0].message.content if resp.choices else "{}"
-    return _parse_transactions_json(content or "{}")
+            return _extract_json_array(content)
+        except Exception as exc:
+            last_err = exc
+            time.sleep(1.5 * (attempt + 1))
+
+    raise RuntimeError(f"AI extraction failed after retries: {last_err}")
 
 
-def validate_and_flag_in_python(raw_items: list[dict]) -> pd.DataFrame:
-    """Deterministic validation, category check, and rule-based anomaly flags."""
-    rows = []
-    seen = set()
+def _normalize_category(entry_type: str, category: Any) -> str:
+    cat = str(category or "").strip()
+    if cat in ALL_CATEGORIES:
+        return cat
+    lower = cat.lower()
+    if entry_type == "income":
+        if "tithe" in lower:
+            return "Tithes"
+        if "thanks" in lower:
+            return "Thanksgiving"
+        if "special" in lower:
+            return "Special Offering"
+        if "donat" in lower:
+            return "Donations"
+        if "offer" in lower:
+            return "Offerings"
+        return "Other Income"
+    if "diesel" in lower or "gen" in lower or "util" in lower or "power" in lower or "nepa" in lower:
+        return "Utilities & Generator"
+    if "bus" in lower or "fuel" in lower or "transport" in lower:
+        return "Transport & Bus Fuel"
+    if "salar" in lower or "allow" in lower or "payroll" in lower:
+        return "Salaries & Allowances"
+    if "rent" in lower:
+        return "Rent"
+    if "welfare" in lower or "outreach" in lower or "benevol" in lower:
+        return "Outreach & Welfare"
+    if "equip" in lower or "maint" in lower or "repair" in lower:
+        return "Equipment & Maintenance"
+    return "Other Expense"
 
-    for item in raw_items:
-        flags = []
-        tx_date_raw = item.get("tx_date")
-        entry_type = item.get("entry_type")
-        category = (
-            item.get("category") if item.get("category") in ALL_CATEGORIES else "Other"
-        )
-        desc = (item.get("description") or "").strip()
-        amt_raw = item.get("amount")
 
-        try:
-            tx_date = date.fromisoformat(str(tx_date_raw)).isoformat() if tx_date_raw else None
-        except ValueError:
-            tx_date = None
+def validate_and_flag_in_python(rows: List[Dict[str, Any]]) -> pd.DataFrame:
+    columns = [
+        "approve",
+        "tx_date",
+        "entry_type",
+        "category",
+        "description",
+        "amount",
+        "flagged",
+        "flag_reasons",
+    ]
+    if not rows:
+        return pd.DataFrame(columns=columns)
 
-        if not tx_date:
-            flags.append("missing_date")
-            tx_date = date.today().isoformat()
+    normalized: List[Dict[str, Any]] = []
+    seen_keys: Dict[Tuple[str, str, float, str], int] = {}
 
-        if entry_type not in ("income", "expense"):
-            flags.append("missing_type")
-            entry_type = "expense" if category in EXPENSE_CATEGORIES else "income"
+    for raw in rows:
+        reasons: List[str] = []
 
-        try:
-            amount = float(amt_raw) if amt_raw is not None else None
-        except (TypeError, ValueError):
-            amount = None
+        raw_date = raw.get("tx_date")
+        tx_date_str = "" if raw_date is None else str(raw_date).strip()
+        if not tx_date_str or tx_date_str.lower() in {"none", "null", "nan", "nat"}:
+            reasons.append("missing_date")
+            tx_date_str = date.today().isoformat()
 
-        if amount is None or amount <= 0:
-            flags.append("missing_or_invalid_amount")
-            amount = 0.0
+        entry_type = str(raw.get("entry_type") or "").strip().lower()
+        if entry_type not in {"income", "expense"}:
+            reasons.append("missing_type")
+            entry_type = "expense"
 
-        if entry_type == "expense" and amount >= HIGH_EXPENSE_THRESHOLD:
-            flags.append("high_amount")
+        category = _normalize_category(entry_type, raw.get("category"))
+        description = str(raw.get("description") or "").strip() or "Untitled item"
 
-        dup_key = (tx_date, entry_type, round(amount, 2), desc.lower())
-        if amount > 0 and dup_key in seen:
-            flags.append("possible_duplicate")
-        seen.add(dup_key)
+        amount_num = pd.to_numeric(raw.get("amount"), errors="coerce")
+        if pd.isna(amount_num) or float(amount_num) <= 0:
+            reasons.append("missing_or_invalid_amount")
+            amount_val = 0.0
+        else:
+            amount_val = round(float(amount_num), 2)
 
-        rows.append(
+        if entry_type == "expense" and amount_val >= HIGH_EXPENSE_THRESHOLD:
+            reasons.append("high_amount")
+
+        dup_key = (tx_date_str, entry_type, amount_val, description.lower())
+        if amount_val > 0 and dup_key in seen_keys:
+            reasons.append("possible_duplicate")
+        else:
+            seen_keys[dup_key] = 1
+
+        flagged = len(reasons) > 0
+        normalized.append(
             {
-                "approve": len(flags) == 0,
-                "tx_date": tx_date,
+                "approve": not flagged,
+                "tx_date": tx_date_str,
                 "entry_type": entry_type,
                 "category": category,
-                "description": desc or "Untitled entry",
-                "amount": round(amount, 2),
-                "flagged": len(flags) > 0,
-                "flag_reasons": ", ".join(flags),
+                "description": description,
+                "amount": amount_val,
+                "flagged": flagged,
+                "flag_reasons": ", ".join(reasons),
             }
         )
 
-    return pd.DataFrame(rows)
+    return pd.DataFrame(normalized, columns=columns)
 
 
-def compute_summary(df: pd.DataFrame) -> tuple[float, float, float]:
-    """All arithmetic runs deterministically in Python."""
-    if df.empty:
+def compute_summary(df: pd.DataFrame) -> Tuple[float, float, float]:
+    if df is None or df.empty:
         return 0.0, 0.0, 0.0
-    approved = df[df["approve"] == True]
-    income_total = float(approved[approved["entry_type"] == "income"]["amount"].sum())
-    expense_total = float(approved[approved["entry_type"] == "expense"]["amount"].sum())
-    return (
-        round(income_total, 2),
-        round(expense_total, 2),
-        round(income_total - expense_total, 2),
+    work = df.copy()
+    if "approve" in work.columns:
+        work = work[work["approve"].fillna(False).astype(bool)]
+    if work.empty:
+        return 0.0, 0.0, 0.0
+
+    amounts = pd.to_numeric(work["amount"], errors="coerce").fillna(0.0)
+    income = float(amounts[work["entry_type"] == "income"].sum())
+    expense = float(amounts[work["entry_type"] == "expense"].sum())
+    return round(income, 2), round(expense, 2), round(income - expense, 2)
+
+
+def _save_report_and_transactions(
+    sb: Client,
+    user_id: str,
+    raw_text: str,
+    edited_df: pd.DataFrame,
+    source_label: str = "agent",
+) -> int:
+    session = st.session_state.get("auth_session")
+    if session and getattr(session, "access_token", None):
+        sb.postgrest.auth(session.access_token)
+
+    total_inc, total_exp, net_bal = compute_summary(edited_df)
+
+    report_res = (
+        sb.table("weekly_reports")
+        .insert(
+            {
+                "submitted_by": user_id,
+                "raw_text": f"[{source_label}] {raw_text}" if source_label != "agent" else raw_text,
+                "total_income": total_inc,
+                "total_expense": total_exp,
+                "net_balance": net_bal,
+            }
+        )
+        .execute()
     )
+    report_id = report_res.data[0]["id"]
+
+    tx_rows = []
+    for _, r in edited_df.iterrows():
+        reasons = [x.strip() for x in str(r.get("flag_reasons", "")).split(",") if x.strip()]
+        tx_rows.append(
+            {
+                "report_id": report_id,
+                "tx_date": str(r["tx_date"]),
+                "entry_type": r["entry_type"],
+                "category": r["category"],
+                "description": r["description"],
+                "amount": float(pd.to_numeric(r["amount"], errors="coerce") or 0.0),
+                "flagged": bool(r.get("flagged", False)),
+                "flag_reasons": reasons,
+                "status": "approved" if bool(r.get("approve", False)) else "rejected",
+                "reviewed_by": user_id,
+            }
+        )
+
+    if tx_rows:
+        sb.table("transactions").insert(tx_rows).execute()
+    return report_id
 
 
-# --- Supabase & Auth Gate ---
-try:
-    sb = get_supabase()
-except KeyError as exc:
-    st.error(f"Missing required secret in .streamlit/secrets.toml or Cloud Secrets: {exc}")
-    st.stop()
-
-if "auth_session" not in st.session_state:
-    st.session_state.auth_session = None
-
-st.title("Church Finance Agent")
-st.caption(
-    "Paste a weekly report -> AI extracts fields -> Python checks & flags -> "
-    "Officer approves -> Save to Supabase."
-)
-
-provider = detect_ai_provider()
-if provider is None:
-    st.warning(
-        "No AI key found in secrets. Add GEMINI_API_KEY, GROQ_API_KEY, or OPENAI_API_KEY."
+def load_ledger_data(sb: Client, limit: int = 200) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    reports_resp = (
+        sb.table("weekly_reports")
+        .select("id, created_at, total_income, total_expense, net_balance, raw_text")
+        .order("created_at", desc=True)
+        .limit(limit)
+        .execute()
     )
-    st.stop()
+    tx_resp = (
+        sb.table("transactions")
+        .select(
+            "id, report_id, tx_date, entry_type, category, description, amount, flagged, flag_reasons, status"
+        )
+        .order("tx_date", desc=True)
+        .limit(limit * 10)
+        .execute()
+    )
+    return pd.DataFrame(reports_resp.data or []), pd.DataFrame(tx_resp.data or [])
 
-if st.session_state.auth_session is None:
-    st.subheader("Finance Officer Sign In")
+
+def render_login_screen() -> None:
+    st.title("Church Finance Agent")
+    st.caption("Sign in with your authorised finance officer account.")
     with st.form("login_form"):
         email = st.text_input("Officer Email")
         password = st.text_input("Password", type="password")
         submitted = st.form_submit_button("Sign In")
+
     if submitted:
         try:
-            res = sb.auth.sign_in_with_password({"email": email, "password": password})
-            st.session_state.auth_session = res.session
+            sb = get_supabase()
+            auth_resp = sb.auth.sign_in_with_password({"email": email, "password": password})
+            st.session_state["auth_session"] = auth_resp.session
             st.rerun()
         except Exception as exc:
             st.error(f"Sign-in failed: {exc}")
-    st.stop()
 
-user = st.session_state.auth_session.user
-with st.sidebar:
-    st.write(f"Signed in: **{user.email}**")
-    st.write(f"AI extractor: **{provider}**")
-    if st.button("Sign Out"):
-        sb.auth.sign_out()
-        st.session_state.auth_session = None
-        st.session_state.pop("review_df", None)
-        st.rerun()
 
-# --- Main Workflow ---
-sample_report = (
-    "Sunday 14 Dec 2026: Offering 45500, Tithes 120000, Thanksgiving 15000. "
-    "Expenses: Diesel for gen 30000, Church bus fuel 25000, Communion bread 10000, "
-    "Salaries 105000, Diesel for gen 30000."
-)
-raw_text = st.text_area(
-    "Paste weekly report (synthetic/demo data only)",
-    value=sample_report,
-    height=130,
-)
+def render_overview_tab(reports_df: pd.DataFrame, tx_df: pd.DataFrame) -> None:
+    st.subheader("Financial Report Overview")
 
-if st.button("Extract & Check Transactions"):
-    try:
-        with st.spinner(f"Extracting fields with {provider}..."):
-            extracted = extract_transactions_with_ai(raw_text, provider)
-        st.session_state["review_df"] = validate_and_flag_in_python(extracted)
-    except Exception as exc:
-        st.error(f"Extraction failed: {exc}")
+    if reports_df.empty:
+        st.info(
+            "No saved reports yet. Use **Extract & Approve** to parse a weekly report "
+            "or **Historical Import** to load prior records."
+        )
+        return
 
-review_df = st.session_state.get("review_df")
-if review_df is not None and not review_df.empty:
-    st.subheader("Review & Approval Queue")
-    edited_df = st.data_editor(
-        review_df,
-       column_config={
-            "approve": st.column_config.CheckboxColumn("Approve"),
-            "entry_type": st.column_config.SelectboxColumn("Type", options=["income", "expense"]),
-            "category": st.column_config.SelectboxColumn("Category", options=ALL_CATEGORIES),
-            "amount": st.column_config.NumberColumn("Amount", min_value=0.0, step=100.0),
-        },
-        use_container_width=True,
-        hide_index=True,
-    )
+    rep = reports_df.copy()
+    rep["created_at"] = pd.to_datetime(rep["created_at"], errors="coerce")
+    for col in ["total_income", "total_expense", "net_balance"]:
+        rep[col] = pd.to_numeric(rep[col], errors="coerce").fillna(0.0)
 
-    total_inc, total_exp, net_bal = compute_summary(edited_df)
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Approved Income", f"{total_inc:,.2f}")
-    c2.metric("Approved Expense", f"{total_exp:,.2f}")
-    c3.metric("Net Balance", f"{net_bal:,.2f}")
+    total_inc = float(rep["total_income"].sum())
+    total_exp = float(rep["total_expense"].sum())
+    net_pos = float(rep["net_balance"].sum())
+    flagged_cnt = int(tx_df["flagged"].fillna(False).sum()) if not tx_df.empty else 0
+    approved_cnt = int((tx_df["status"] == "approved").sum()) if not tx_df.empty and "status" in tx_df.columns else 0
 
-    if st.button("Save Approved Report to Supabase"):
-        try:
-            report_res = (
-                sb.table("weekly_reports")
-                .insert(
-                    {
-                        "submitted_by": user.id,
-                        "raw_text": raw_text,
-                        "total_income": total_inc,
-                        "total_expense": total_exp,
-                        "net_balance": net_bal,
-                    }
-                )
-                .execute()
-            )
-            report_id = report_res.data[0]["id"]
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Approved Income", f"{total_inc:,.2f}")
+    k2.metric("Approved Expense", f"{total_exp:,.2f}")
+    k3.metric("Net Balance", f"{net_pos:,.2f}")
+    k4.metric("Approved Line Items", f"{approved_cnt}")
+    k5.metric("Flagged Items", f"{flagged_cnt}")
 
-            tx_rows = []
-            for _, r in edited_df.iterrows():
-                reasons = [
-                    x.strip() for x in str(r["flag_reasons"]).split(",") if x.strip()
-                ]
-                tx_rows.append(
-                    {
-                        "report_id": report_id,
-                        "tx_date": str(r["tx_date"]),
-                        "entry_type": r["entry_type"],
-                        "category": r["category"],
-                        "description": r["description"],
-                        "amount": float(r["amount"]),
-                        "flagged": bool(r["flagged"]),
-                        "flag_reasons": reasons,
-                        "status": "approved" if bool(r["approve"]) else "rejected",
-                        "reviewed_by": user.id,
-                    }
+    col_left, col_right = st.columns(2)
+    with col_left:
+        st.markdown("**Income vs. Expense Trend**")
+        trend_df = (
+            rep.dropna(subset=["created_at"])
+            .sort_values("created_at")
+            .set_index("created_at")[["total_income", "total_expense"]]
+        )
+        if not trend_df.empty:
+            st.bar_chart(trend_df, width="stretch")
+
+    with col_right:
+        st.markdown("**Expense Breakdown by Category**")
+        if not tx_df.empty:
+            exp_df = tx_df[tx_df["entry_type"] == "expense"].copy()
+            exp_df["amount"] = pd.to_numeric(exp_df["amount"], errors="coerce").fillna(0.0)
+            if not exp_df.empty:
+                by_cat = exp_df.groupby("category")["amount"].sum().sort_values(ascending=False)
+                st.bar_chart(by_cat, width="stretch")
+            else:
+                st.caption("No expense rows recorded yet.")
+
+    if not tx_df.empty and "flagged" in tx_df.columns:
+        flagged_rows = tx_df[tx_df["flagged"].fillna(False)]
+        if not flagged_rows.empty:
+            with st.expander(f"Action Required: {len(flagged_rows)} Flagged Transactions"):
+                st.dataframe(
+                    flagged_rows[["report_id", "tx_date", "entry_type", "category", "description", "amount", "flag_reasons", "status"]],
+                    width="stretch",
+                    hide_index=True,
                 )
 
-            sb.table("transactions").insert(tx_rows).execute()
-            st.success("Saved weekly report and reviewed transactions to Supabase.")
-        except Exception as exc:
-            st.error(f"Save failed: {exc}")
+
+def main() -> None:
+    if "auth_session" not in st.session_state:
+        st.session_state["auth_session"] = None
+
+    if st.session_state["auth_session"] is None:
+        render_login_screen()
+        st.stop()
+
+    sb = get_supabase()
+    user = st.session_state["auth
