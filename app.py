@@ -462,4 +462,4 @@ def main() -> None:
 
     if not provider:
        if not provider:
-        st.warning("No AI key found in Secrets (GEMINI_API_KEY, GROQ_API_KEY, or OPENAI_API_KEY).")
+        st.warning("No AI key found in Secrets (GEMINI_API_KEY).")
