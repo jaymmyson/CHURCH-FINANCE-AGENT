@@ -446,7 +446,7 @@ def main() -> None:
 
     if __name__ == "__main__":
     try:
-        main()
+    main()
     except Exception as exc:
-        st.error(f"Startup error: {type(exc).__name__}: {exc}")
-        st.exception(exc)
+    st.error(f"Startup error: {type(exc).__name__}: {exc}")
+    st.exception(exc)
