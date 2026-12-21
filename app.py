@@ -461,4 +461,5 @@ def main() -> None:
             st.rerun()
 
     if not provider:
-        st.warning("No AI key found in Secrets (
+       if not provider:
+        st.warning("No AI key found in Secrets (GEMINI_API_KEY, GROQ_API_KEY, or OPENAI_API_KEY).")
