@@ -460,6 +460,17 @@ def main() -> None:
             st.session_state["auth_session"] = None
             st.rerun()
 
-    if not provider:
-       if not provider:
-        st.warning("No AI key found in Secrets (GEMINI_API_KEY).")
+        if not provider:
+        st.warning("No AI key found in Secrets (GEMINI_API_KEY, GROQ_API_KEY or OPENAI_API_KEY).")
+
+    try:
+        reports_df, tx_df = load_ledger_data(sb)
+    except Exception as exc:
+        st.error(f"Could not load data from Supabase: {exc}")
+        return
+
+    render_overview_tab(reports_df, tx_df)
+
+
+if __name__ == "__main__":
+    main()
