@@ -1,3 +1,6 @@
+import io
+from datetime import datetime
+
 import pandas as pd
 import streamlit as st
 
@@ -68,19 +71,31 @@ def weekly_tab(sb, user_id, provider, h):
 
 
 def import_tab(sb, user_id, h):
-    st.download_button("Download CSV template", h["SAMPLE_CSV_TEMPLATE"], "template.csv")
-    file = st.file_uploader("Upload past records (CSV)", type="csv")
+    template = io.BytesIO()
+    pd.read_csv(io.StringIO(h["SAMPLE_CSV_TEMPLATE"])).to_excel(template, index=False)
+    st.download_button("Download Excel template", template.getvalue(), "template.xlsx")
+    file = st.file_uploader("Upload past records (Excel, first sheet only)", type="xlsx")
     if file and st.button("Check file"):
         try:
-            data = pd.read_csv(file)
+            data = pd.read_excel(file).dropna(how="all")
+            data.columns = [str(c).strip().lower() for c in data.columns]
             needed = {"tx_date", "entry_type", "category", "description", "amount"}
             if not needed <= set(data.columns):
-                st.error("Your CSV must have the same column names as the template.")
+                st.error("Your sheet must have the same column names as the template.")
             else:
                 rows = data.astype(object).where(data.notna(), None).to_dict("records")
+                for r in rows:
+                    if isinstance(r["tx_date"], datetime):
+                        r["tx_date"] = r["tx_date"].strftime("%Y-%m-%d")
+                    elif r["tx_date"] is not None:
+                        # typed-as-text dates must be YYYY-MM-DD, otherwise leave them to be flagged
+                        d = pd.to_datetime(str(r["tx_date"]).strip(), format="%Y-%m-%d", errors="coerce")
+                        r["tx_date"] = None if pd.isna(d) else d.strftime("%Y-%m-%d")
+                    if isinstance(r["amount"], str):
+                        r["amount"] = r["amount"].replace(",", "").replace("\u20a6", "").strip()
                 st.session_state.pop("history_editor", None)
                 st.session_state["history"] = (
-                    h["validate_and_flag_in_python"](rows), f"CSV file: {file.name}", "import")
+                    h["validate_and_flag_in_python"](rows), f"Excel file: {file.name}", "import")
         except Exception as exc:
             st.error(f"Could not read the file: {exc}")
     if "history" in st.session_state:
