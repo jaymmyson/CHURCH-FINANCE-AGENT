@@ -469,7 +469,8 @@ def main() -> None:
         st.error(f"Could not load data from Supabase: {exc}")
         return
 
-    render_overview_tab(reports_df, tx_df)
+    from tabs import render_tabs
+    render_tabs(sb, user.id, provider, reports_df, tx_df, globals())
 
 
 if __name__ == "__main__":
