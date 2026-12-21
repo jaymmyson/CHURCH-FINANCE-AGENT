@@ -444,7 +444,7 @@ def main() -> None:
     sb = get_supabase()
     user = st.session_state["auth_session"].user
 
-    if __name__ == "__main__":
+if __name__ == "__main__":
     try:
     main()
     except Exception as exc:
