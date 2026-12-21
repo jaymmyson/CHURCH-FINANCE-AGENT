@@ -472,5 +472,5 @@ def main() -> None:
     render_overview_tab(reports_df, tx_df)
 
 
-    if __name__ == "__main__":
-        main()
+if __name__ == "__main__":
+    main()
