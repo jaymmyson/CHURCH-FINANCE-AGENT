@@ -186,17 +186,17 @@ def _normalize_category(entry_type: str, category: Any) -> str:
         if "offer" in lower:
             return "Offerings"
         return "Other Income"
-    if "diesel" in lower or "gen" in lower or "util" in lower or "power" in lower or "nepa" in lower:
+    if any(k in lower for k in ("diesel", "gen", "util", "power", "nepa")):
         return "Utilities & Generator"
-    if "bus" in lower or "fuel" in lower or "transport" in lower:
+    if any(k in lower for k in ("bus", "fuel", "transport")):
         return "Transport & Bus Fuel"
-    if "salar" in lower or "allow" in lower or "payroll" in lower:
+    if any(k in lower for k in ("salar", "allow", "payroll")):
         return "Salaries & Allowances"
     if "rent" in lower:
         return "Rent"
-    if "welfare" in lower or "outreach" in lower or "benevol" in lower:
+    if any(k in lower for k in ("welfare", "outreach", "benevol")):
         return "Outreach & Welfare"
-    if "equip" in lower or "maint" in lower or "repair" in lower:
+    if any(k in lower for k in ("equip", "maint", "repair")):
         return "Equipment & Maintenance"
     return "Other Expense"
 
@@ -390,7 +390,7 @@ def render_overview_tab(reports_df: pd.DataFrame, tx_df: pd.DataFrame) -> None:
     total_inc = float(rep["total_income"].sum())
     total_exp = float(rep["total_expense"].sum())
     net_pos = float(rep["net_balance"].sum())
-    flagged_cnt = int(tx_df["flagged"].fillna(False).sum()) if not tx_df.empty else 0
+    flagged_cnt = int(tx_df["flagged"].fillna(False).sum()) if not tx_df.empty and "flagged" in tx_df.columns else 0
     approved_cnt = int((tx_df["status"] == "approved").sum()) if not tx_df.empty and "status" in tx_df.columns else 0
 
     k1, k2, k3, k4, k5 = st.columns(5)
@@ -427,26 +427,38 @@ def render_overview_tab(reports_df: pd.DataFrame, tx_df: pd.DataFrame) -> None:
         if not flagged_rows.empty:
             with st.expander(f"Action Required: {len(flagged_rows)} Flagged Transactions"):
                 st.dataframe(
-                    flagged_rows[["report_id", "tx_date", "entry_type", "category", "description", "amount", "flag_reasons", "status"]],
+                    flagged_rows[
+                        ["report_id", "tx_date", "entry_type", "category", "description", "amount", "flag_reasons", "status"]
+                    ],
                     width="stretch",
                     hide_index=True,
                 )
 
 
 def main() -> None:
-    if "auth_session" not in st.session_state:
+    session = st.session_state.get("auth_session")
+    if session is None or getattr(session, "user", None) is None:
         st.session_state["auth_session"] = None
-
-    if st.session_state["auth_session"] is None:
         render_login_screen()
         st.stop()
 
+    user = session.user
     sb = get_supabase()
-    user = st.session_state["auth_session"].user
+    provider = detect_ai_provider()
 
-    if __name__ == "__main__":
-    try:
-    main()
-    except Exception as exc:
-    st.error(f"Startup error: {type(exc).__name__}: {exc}")
-    st.exception(exc)
+    top_l, top_r = st.columns([4, 1])
+    with top_l:
+        st.title("Church Finance Agent")
+        st.caption(f"Officer: {user.email}  •  Extractor: {provider or 'not configured'}")
+    with top_r:
+        st.write("")
+        if st.button("Sign Out"):
+            try:
+                sb.auth.sign_out()
+            except Exception:
+                pass
+            st.session_state["auth_session"] = None
+            st.rerun()
+
+    if not provider:
+        st.warning("No AI key found in Secrets (
