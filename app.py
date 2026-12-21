@@ -460,7 +460,7 @@ def main() -> None:
             st.session_state["auth_session"] = None
             st.rerun()
 
-        if not provider:
+    if not provider:
         st.warning("No AI key found in Secrets (GEMINI_API_KEY, GROQ_API_KEY or OPENAI_API_KEY).")
 
     try:
@@ -472,5 +472,5 @@ def main() -> None:
     render_overview_tab(reports_df, tx_df)
 
 
-if __name__ == "__main__":
+    if __name__ == "__main__":
     main()
