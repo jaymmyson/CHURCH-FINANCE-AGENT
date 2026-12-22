@@ -125,7 +125,7 @@ def extract_transactions_with_ai(report_text: str, provider: str) -> List[Dict[s
 
                 client = genai.Client(api_key=_get_secret("GEMINI_API_KEY"))
                 resp = client.models.generate_content(
-                    model="gemini-2.5-flash-lite",
+                    model="gemini-3.5-flash-lite",
                     contents=f"{system_prompt}\n\nReport:\n{report_text}",
                 )
                 content = resp.text or "[]"
