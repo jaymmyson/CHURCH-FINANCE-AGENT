@@ -74,15 +74,15 @@ def get_supabase() -> Client:
     client = create_client(url, key)
     session = st.session_state.get("auth_session")
     if session is not None:
-        access_token = getattr(session, "access_token", None)
-        refresh_token = getattr(session, "refresh_token", None)
-        if access_token and refresh_token:
-            try:
-                client.auth.set_session(access_token, refresh_token)
-            except Exception:
-                client.postgrest.auth(access_token)
-        elif access_token:
-            client.postgrest.auth(access_token)
+        try:
+            # renews the login if it has expired
+            res = client.auth.set_session(session.access_token, session.refresh_token)
+            st.session_state["auth_session"] = res.session
+            client.postgrest.auth(res.session.access_token)
+        except Exception:
+            # could not renew, so ask the officer to sign in again
+            st.session_state["auth_session"] = None
+            st.rerun()
     return client
 
 
