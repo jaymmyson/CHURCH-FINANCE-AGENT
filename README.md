@@ -1,13 +1,13 @@
-**Church Finance Agent**
+## Church Finance Agent
 
 A web app that helps church finance officers turn weekly finance reports into checked, categorised records.
 
 **Live app:** https://church-finance-agent-cfa1.streamlit.app (sign-in required)
 
-The problem
+## The problem
 Church weekly reports are often written as free text and added up by hand. This takes time, and mistakes in totals, duplicates and missing details are easy to miss.
 
-How it works
+## How it works
 1. An officer signs in and pastes a weekly report.
 2. The AI (Google Gemini) extracts each transaction and suggests a category.
 3. Python code checks the entries, calculates the totals and flags anything unusual.
@@ -16,7 +16,7 @@ How it works
 
 The AI only reads the text. All calculations are done in Python.
 
-##Features
+## Features
 - **Dashboard:** daily, weekly, monthly and yearly views, with fund balances
 - **Weekly report submission:** AI extraction with human approval
 - **Transaction review:** change an entry's approval status or fund
