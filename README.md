@@ -74,3 +74,7 @@ Opening balances and transfers, bank reconciliation, duplicate upload protection
 
 ## Data
 The demo and tests use made-up data only. Do not upload real church records to this repository.
+
+## Tutor Login Details
+Email: tutor.demo@example.com
+Password: Demo12345678
